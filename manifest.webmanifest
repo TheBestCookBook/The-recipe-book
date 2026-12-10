@@ -1,0 +1,26 @@
+{
+  "id": "./",
+  "name": "My Recipe Book",
+  "short_name": "Recipe Book",
+  "description": "A personal digital cookbook for your recipes.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f1e6cf",
+  "theme_color": "#f1e6cf",
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}
