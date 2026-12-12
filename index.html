@@ -4,11 +4,6 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>My Recipe Book</title>
-<meta name="theme-color" content="#f1e6cf">
-<link rel="manifest" href="./manifest.webmanifest">
-<link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
-<link rel="apple-touch-icon" href="./icons/icon-192.png">
-
 <style>
 @import url("https://fonts.googleapis.com/css2?family=Almendra:wght@400;700&display=swap");
 
@@ -111,22 +106,58 @@ input,textarea,select{font:inherit;color:var(--ink)}
       <button class="navbutton" id="nextBtn">Next page →</button>
     </div>
   </main>
-  <div class="tools" style="justify-content:flex-end;margin-top:12px">
-    <button id="deleteBtn">Delete this recipe</button>
+  <div class="tools" style="justify-content:space-between;align-items:center;margin-top:12px">
+    <button class="primary" id="saveBtn" type="button">Save recipe</button>
+    <button id="deleteBtn" type="button">Delete this recipe</button>
   </div>
 </div>
 <script>
 const KEY='myRecipeBookPages_v1';
+const DB_NAME='theBestCookbookDB';
+const DB_VERSION=1;
 const starter={name:'',ingredients:'',directions:'',image:'',category:'Other'};
 let recipes=[];
 try{recipes=JSON.parse(localStorage.getItem(KEY)||'[]')}catch(e){recipes=[]}
-if(!Array.isArray(recipes)||!recipes.length)recipes=[{...starter}];
-let current=0, filtered=null;
+if(!Array.isArray(recipes))recipes=[];
+let current=0, filtered=null, db=null, saveQueue=Promise.resolve();
 const $=id=>document.getElementById(id);
 const fields=['recipeName','ingredients','directions'];
+function openRecipeDB(){
+ return new Promise((resolve,reject)=>{
+  if(!('indexedDB' in window)){reject(new Error('IndexedDB is unavailable'));return;}
+  const request=indexedDB.open(DB_NAME,DB_VERSION);
+  request.onupgradeneeded=()=>{const database=request.result;if(!database.objectStoreNames.contains('book'))database.createObjectStore('book');};
+  request.onsuccess=()=>resolve(request.result);
+  request.onerror=()=>reject(request.error||new Error('Could not open recipe storage'));
+ });
+}
+function readStoredRecipes(database){
+ return new Promise((resolve,reject)=>{
+  const tx=database.transaction('book','readonly');
+  const request=tx.objectStore('book').get('recipes');
+  request.onsuccess=()=>resolve(request.result);
+  request.onerror=()=>reject(request.error||new Error('Could not read saved recipes'));
+ });
+}
+function writeStoredRecipes(database, snapshot){
+ return new Promise((resolve,reject)=>{
+  const tx=database.transaction('book','readwrite');
+  tx.objectStore('book').put(snapshot,'recipes');
+  tx.oncomplete=()=>resolve();
+  tx.onerror=()=>reject(tx.error||new Error('Could not save recipes'));
+  tx.onabort=()=>reject(tx.error||new Error('Recipe save was interrupted'));
+ });
+}
 function save(){
-  try{localStorage.setItem(KEY,JSON.stringify(recipes));$('saveStatus').textContent='All changes saved';}
-  catch(e){$('saveStatus').textContent='Storage is full — try a smaller image';}
+ const snapshot=recipes.map(r=>({...r}));
+ saveQueue=saveQueue.then(async()=>{
+  if(db){await writeStoredRecipes(db,snapshot);$('saveStatus').textContent='All changes saved on this device ✓';}
+  else {localStorage.setItem(KEY,JSON.stringify(snapshot));$('saveStatus').textContent='All changes saved on this device ✓';}
+ }).catch(async error=>{
+  try{localStorage.setItem(KEY,JSON.stringify(snapshot));$('saveStatus').textContent='Saved using browser storage. Consider exporting a backup.';}
+  catch(fallbackError){$('saveStatus').textContent='Could not save. Device storage may be full.';}
+ });
+ return saveQueue;
 }
 function currentRecipe(){return recipes[current]}
 function render(){
@@ -147,16 +178,64 @@ function update(){
  r.name=$('recipeName').value;r.ingredients=$('ingredients').value;r.directions=$('directions').value;r.category=$('category').value;
  save();
 }
+async function initializeBook(){
+ try{
+  db=await openRecipeDB();
+  const saved=await readStoredRecipes(db);
+  if(Array.isArray(saved)&&saved.length){recipes=saved;}
+  else if(recipes.length){await writeStoredRecipes(db,recipes.map(r=>({...r})));}
+  else recipes=[{...starter}];
+  $('saveStatus').textContent='Recipes are stored in your cookbook database';
+ }catch(error){
+  db=null;
+  if(!recipes.length)recipes=[{...starter}];
+  $('saveStatus').textContent='Using browser storage; keep a backup of your recipes.';
+ }
+ render();
+}
 fields.forEach(id=>$(id).addEventListener('input',update));
 $('category').addEventListener('change',update);
 $('addBtn').addEventListener('click',()=>{update();recipes.push({...starter});current=recipes.length-1;render();save();$('recipeName').focus()});
 $('backBtn').addEventListener('click',()=>{update();if(current>0){current--;render()}});
 $('nextBtn').addEventListener('click',()=>{update();if(current<recipes.length-1){current++;render()}});
 $('deleteBtn').addEventListener('click',()=>{if(recipes.length===1){recipes[0]={...starter};current=0}else{recipes.splice(current,1);current=Math.min(current,recipes.length-1)}render();save()});
-$('imageUpload').addEventListener('change',e=>{
+$('saveBtn').addEventListener('click',async()=>{update();await saveQueue;$('saveStatus').textContent='Recipe saved on this device ✓'});
+window.addEventListener('pagehide',update);
+// Resize photos before saving. IndexedDB stores recipe data separately from localStorage,
+// which avoids the very small localStorage quota that caused saves to fail.
+function compressRecipeImage(file){
+ return new Promise((resolve,reject)=>{
+  const reader=new FileReader();
+  reader.onerror=()=>reject(new Error('Could not read that image.'));
+  reader.onload=()=>{
+   const img=new Image();
+   img.onerror=()=>reject(new Error('That image could not be opened.'));
+   img.onload=()=>{
+    const maxSide=1100;
+    const scale=Math.min(1,maxSide/Math.max(img.naturalWidth,img.naturalHeight));
+    const canvas=document.createElement('canvas');
+    canvas.width=Math.max(1,Math.round(img.naturalWidth*scale));
+    canvas.height=Math.max(1,Math.round(img.naturalHeight*scale));
+    const ctx=canvas.getContext('2d');
+    ctx.drawImage(img,0,0,canvas.width,canvas.height);
+    resolve(canvas.toDataURL('image/jpeg',0.68));
+   };
+   img.src=reader.result;
+  };
+  reader.readAsDataURL(file);
+ });
+}
+$('imageUpload').addEventListener('change',async e=>{
  const file=e.target.files[0];if(!file)return;
  if(!file.type.startsWith('image/'))return;
- const reader=new FileReader();reader.onload=()=>{currentRecipe().image=reader.result;render();save()};reader.readAsDataURL(file);e.target.value='';
+ $('saveStatus').textContent='Preparing image…';
+ try{
+  const compressed=await compressRecipeImage(file);
+  currentRecipe().image=compressed;
+  render();
+  await save();
+ }catch(error){$('saveStatus').textContent=error.message||'Could not save image';}
+ e.target.value='';
 });
 $('printBtn').addEventListener('click',()=>window.print());
 $('search').addEventListener('input',()=>{
@@ -166,19 +245,9 @@ $('search').addEventListener('input',()=>{
  if(matches.length){current=matches[0].i;render();$('pageCount').textContent=`Match 1 of ${matches.length} · Recipe ${current+1}`}
  else $('pageCount').textContent='No matching recipes';
 });
-render();
+initializeBook();
 
 
-</script>
-
-<script>
-if ("serviceWorker" in navigator) {
-  window.addEventListener("load", () => {
-    navigator.serviceWorker.register("./sw.js").catch(error => {
-      console.error("Service worker registration failed:", error);
-    });
-  });
-}
 </script>
 </body>
 </html>
